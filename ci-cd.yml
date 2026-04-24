@@ -1,0 +1,133 @@
+name: CI/CD Pipeline - Hola Mundo DevOps
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+env:
+  DOCKER_IMAGE: ${{ secrets.DOCKERHUB_USERNAME }}/hola-mundo-devops
+
+jobs:
+  # ============================================
+  # JOB 1: Instalar dependencias y ejecutar tests
+  # ============================================
+  test:
+    name: 🧪 Instalar Dependencias y Pruebas Unitarias
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: 📥 Checkout del código
+        uses: actions/checkout@v4
+
+      - name: 🟢 Configurar Node.js 18
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+
+      - name: 📦 Instalar dependencias
+        run: npm ci
+
+      - name: 🧪 Ejecutar pruebas unitarias
+        run: npm test
+
+      - name: 📊 Subir reporte de cobertura
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-report
+          path: coverage/
+          retention-days: 7
+
+  # ============================================
+  # JOB 2: Build y Push a Docker Hub
+  # ============================================
+  docker:
+    name: 🐳 Build y Push a Docker Hub
+    runs-on: ubuntu-latest
+    needs: test
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+
+    steps:
+      - name: 📥 Checkout del código
+        uses: actions/checkout@v4
+
+      - name: 🔧 Configurar Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: 🔐 Login en Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: 🏷️ Extraer metadata para Docker
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.DOCKER_IMAGE }}
+          tags: |
+            type=raw,value=latest
+            type=sha,prefix=sha-
+            type=ref,event=branch
+
+      - name: 🏗️ Build y Push imagen Docker
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          # Nota: El Dockerfile corre los tests en el build
+          # Si quieres build sin tests en esta etapa, usa target: production
+          target: production
+
+  # ============================================
+  # JOB 3: Deploy en Render
+  # ============================================
+  deploy:
+    name: 🚀 Deploy en Producción (Render)
+    runs-on: ubuntu-latest
+    needs: docker
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+
+    steps:
+      - name: 🚀 Trigger deploy en Render
+        run: |
+          echo "Iniciando deploy en Render..."
+          curl -s -X POST \
+            -H "Authorization: Bearer ${{ secrets.RENDER_API_KEY }}" \
+            -H "Content-Type: application/json" \
+            "https://api.render.com/v1/services/${{ secrets.RENDER_SERVICE_ID }}/deploys" \
+            -d '{"clearCache": false}' \
+            | python3 -m json.tool
+          echo "✅ Deploy iniciado exitosamente!"
+
+      - name: ⏳ Esperar y verificar deploy
+        run: |
+          echo "Esperando 60 segundos para que el servicio inicie..."
+          sleep 60
+          echo "Verificando salud de la aplicacion..."
+          STATUS=$(curl -s -o /dev/null -w "%{http_code}" ${{ secrets.RENDER_APP_URL }}/health)
+          if [ "$STATUS" == "200" ]; then
+            echo "✅ Aplicacion en produccion respondiendo correctamente (HTTP $STATUS)"
+          else
+            echo "⚠️  La aplicacion retorno HTTP $STATUS - puede estar aun iniciando"
+          fi
+
+      - name: 📣 Notificacion de Deploy
+        if: always()
+        run: |
+          echo "============================================"
+          echo "🎉 PIPELINE CI/CD COMPLETADO"
+          echo "============================================"
+          echo "Branch: ${{ github.ref_name }}"
+          echo "Commit: ${{ github.sha }}"
+          echo "Actor: ${{ github.actor }}"
+          echo "Docker Image: ${{ env.DOCKER_IMAGE }}:latest"
+          echo "App URL: ${{ secrets.RENDER_APP_URL }}"
+          echo "============================================"

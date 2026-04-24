@@ -1,0 +1,15 @@
+# render.yaml - Configuracion de deploy en Render
+# Documentacion: https://render.com/docs/render-yaml
+
+services:
+  - type: web
+    name: hola-mundo-devops
+    env: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 3000
